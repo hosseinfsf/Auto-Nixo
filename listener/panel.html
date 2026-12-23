@@ -14,6 +14,10 @@
   .sub{color:var(--muted);font-size:.9rem;margin-bottom:14px}
   .banner{border:1px solid var(--warn);background:#2a2110;color:#ffd98a;border-radius:10px;
           padding:12px 14px;margin-bottom:14px;font-weight:bold}
+  .banner.live{border-color:var(--err);background:#2c1214;color:#ffb3b3}
+  .banner.off{border-color:var(--ok);background:#10241a;color:#a9e5c6}
+  .live-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  .live-row .check{padding-top:0;font-size:1.05rem;font-weight:bold}
   .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
   label{display:block;font-size:.88rem;color:var(--muted);margin-bottom:6px}
@@ -33,7 +37,15 @@
 <main>
   <h1>پنل مدیریت نیکسو</h1>
   <div class="sub">تنظیمات ریسک و رولت هر کانال — همین تنظیمات مستقیم در دیتابیس موتور ذخیره می‌شود.</div>
-  <div class="banner" id="mode-banner">حالت آزمایشی (Dry-Run) — معاملات واقعی قفل است و از این پنل فعال نمی‌شود.</div>
+  <div class="banner live" id="mode-banner">معاملات واقعی فعال است (پیش‌فرض روشن) — سیگنال‌ها با حجم محاسبه‌شده روی حساب واقعی اجرا می‌شوند. برای توقف فوری، کلید زیر را خاموش کنید.</div>
+  <section class="card">
+    <div class="live-row">
+      <label class="check"><input id="live_trading" type="checkbox" checked> معاملات واقعی فعال</label>
+      <button id="live-save" type="button">اعمال کلید معاملات واقعی</button>
+      <span class="hint">خاموش‌کردن یعنی توقف فوری ارسال اردر (Dry-Run)؛ روشن‌کردن یعنی اجرای واقعی. این تنظیم در دیتابیس موتور ذخیره می‌شود و بدون ری‌استارت اثر می‌کند.</span>
+    </div>
+    <div id="live-feedback" role="status"></div>
+  </section>
 
   <section class="card">
     <div class="grid">
@@ -136,12 +148,34 @@ async function loadChannels(){
     opt.textContent = (c.label || c.chat_id) + " (" + c.chat_id + ")";
     sel.appendChild(opt);
   });
-  if(data.execution && data.execution.live_trading_enabled){
-    $("mode-banner").textContent = "معاملات واقعی فعال است.";
-  }
+  if(data.execution) applyExecution(data.execution);
   if(channels.length){ fillForm(channels[0].settings); feedback("کانال‌ها بارگذاری شد.", true); }
   else feedback("کانالی در دیتابیس موتور ثبت نشده است.", false);
 }
+function applyExecution(ex){
+  const on = !!ex.live_trading_enabled;
+  $("live_trading").checked = on;
+  const b = $("mode-banner");
+  b.className = "banner " + (on ? "live" : "off");
+  b.textContent = on
+    ? "معاملات واقعی فعال است — سیگنال‌ها روی حساب واقعی اجرا می‌شوند. برای توقف فوری کلید معاملات واقعی را خاموش کنید."
+    : "معاملات واقعی خاموش است (Dry-Run) — هیچ اردری ارسال نمی‌شود؛ فقط پلن ذخیره می‌شود.";
+}
+$("live-save").addEventListener("click", async () => {
+  const on = $("live_trading").checked;
+  if(on && !confirm("معاملات واقعی فعال شود؟ سیگنال‌ها روی حساب واقعی اجرا می‌شوند.")) return;
+  $("live-save").disabled = true;
+  try{
+    const data = await api("/api/execution",
+      {method: "PUT", body: JSON.stringify({live_trading_enabled: on})});
+    applyExecution(data.execution);
+    $("live-feedback").textContent = on ? "معاملات واقعی فعال شد." : "معاملات واقعی خاموش شد؛ ارسال اردر متوقف است.";
+    $("live-feedback").className = "ok";
+  }catch(e){
+    $("live-feedback").textContent = "اعمال نشد: " + e.message;
+    $("live-feedback").className = "err";
+  }finally{ $("live-save").disabled = false; }
+});
 $("load").addEventListener("click", () =>
   loadChannels().catch(e => feedback("خطا: " + e.message, false)));
 $("channel").addEventListener("change", () => {

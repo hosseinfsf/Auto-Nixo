@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 7
 
 
 class NixoStore:
@@ -162,6 +162,28 @@ class NixoStore:
                 conn.execute("CREATE INDEX idx_position_closures_intent ON mt5_position_closures(intent_id)")
                 conn.execute("INSERT INTO schema_migrations(version) VALUES (6)")
                 current = 6
+            if current < 7:
+                # Engine-wide settings. live_trading_enabled is deliberately
+                # NOT seeded: absence means the default, which is ON
+                # (Mota's explicit decision, 2026-12-23). The panel kill
+                # switch writes '0'/'1' here; the planner reads it per signal.
+                conn.execute("""CREATE TABLE engine_settings (
+                    key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )""")
+                conn.execute("INSERT INTO schema_migrations(version) VALUES (7)")
+                current = 7
+            if current < 7:
+                # Engine-wide settings. live_trading_enabled is deliberately
+                # NOT seeded: absence means the default, which is ON
+                # (Mota's explicit decision, 2026-12-23). The panel kill
+                # switch writes '0'/'1' here; the planner reads it per signal.
+                conn.execute("""CREATE TABLE engine_settings (
+                    key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )""")
+                conn.execute("INSERT INTO schema_migrations(version) VALUES (7)")
+                current = 7
             conn.commit()
         except Exception:
             conn.rollback()
@@ -465,14 +487,112 @@ class NixoStore:
                 raise KeyError(signal_id)
             return dict(row)
 
+    def get_live_trading_enabled(self) -> bool:
+        """Live trading setting; default ON when never set (fresh/existing DB)."""
+        with self.connect() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS engine_settings (
+                key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+            row = db.execute(
+                "SELECT value FROM engine_settings WHERE key='live_trading_enabled'"
+            ).fetchone()
+        if row is None:
+            return True
+        return str(row["value"]).strip().lower() in {"1", "true", "yes", "on"}
+
+    def set_live_trading_enabled(self, enabled: bool) -> bool:
+        if not isinstance(enabled, bool):
+            raise ValueError("live_trading_enabled must be a boolean")
+        with self.transaction() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS engine_settings (
+                key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+            db.execute(
+                """INSERT INTO engine_settings(key,value) VALUES('live_trading_enabled',?)
+                   ON CONFLICT(key) DO UPDATE SET value=excluded.value,
+                       updated_at=CURRENT_TIMESTAMP""",
+                ("1" if enabled else "0",),
+            )
+        return enabled
+
+    def update_execution_intent_state(self, client_order_id: str, state: str,
+                                      response: dict[str, Any] | None = None) -> bool:
+        if state not in {"planned", "sent", "acknowledged", "rejected",
+                         "uncertain", "closed"}:
+            raise ValueError("invalid execution intent state")
+        with self.transaction() as db:
+            cur = db.execute(
+                """UPDATE execution_intents
+                   SET state=?, response_json=COALESCE(?, response_json),
+                       updated_at=CURRENT_TIMESTAMP
+                   WHERE client_order_id=?""",
+                (state,
+                 json.dumps(response, ensure_ascii=False, sort_keys=True)
+                 if response is not None else None,
+                 client_order_id),
+            )
+            return cur.rowcount == 1
+
+    def get_live_trading_enabled(self) -> bool:
+        """Live trading setting; default ON when never set (fresh/existing DB)."""
+        with self.connect() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS engine_settings (
+                key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+            row = db.execute(
+                "SELECT value FROM engine_settings WHERE key='live_trading_enabled'"
+            ).fetchone()
+        if row is None:
+            return True
+        return str(row["value"]).strip().lower() in {"1", "true", "yes", "on"}
+
+    def set_live_trading_enabled(self, enabled: bool) -> bool:
+        if not isinstance(enabled, bool):
+            raise ValueError("live_trading_enabled must be a boolean")
+        with self.transaction() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS engine_settings (
+                key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+            db.execute(
+                """INSERT INTO engine_settings(key,value) VALUES('live_trading_enabled',?)
+                   ON CONFLICT(key) DO UPDATE SET value=excluded.value,
+                       updated_at=CURRENT_TIMESTAMP""",
+                ("1" if enabled else "0",),
+            )
+        return enabled
+
+    def update_execution_intent_state(self, client_order_id: str, state: str,
+                                      response: dict[str, Any] | None = None) -> bool:
+        if state not in {"planned", "sent", "acknowledged", "rejected",
+                         "uncertain", "closed"}:
+            raise ValueError("invalid execution intent state")
+        with self.transaction() as db:
+            cur = db.execute(
+                """UPDATE execution_intents
+                   SET state=?, response_json=COALESCE(?, response_json),
+                       updated_at=CURRENT_TIMESTAMP
+                   WHERE client_order_id=?""",
+                (state,
+                 json.dumps(response, ensure_ascii=False, sort_keys=True)
+                 if response is not None else None,
+                 client_order_id),
+            )
+            return cur.rowcount == 1
+
     def create_dry_run_intent(self, *, signal_id: int, client_order_id: str,
                               plan: dict[str, Any], now_utc: str,
                               intent_state: str = "dry_run") -> str:
-        """Atomically revalidate source/version/TTL and persist one non-live intent."""
+        """Atomically revalidate source/version/TTL and persist one intent.
+
+        intent_state is 'planned' for a live intent (persisted BEFORE any
+        OPEN is sent, so a crash/retry can never double-send: the unique
+        client_order_id and per-signal duplicate check block replays),
+        'dry_run' when live trading is switched off, or 'manual_review'.
+        """
         from datetime import datetime, timezone
 
-        if intent_state not in {"dry_run", "manual_review"}:
-            raise ValueError("intent_state must be dry_run or manual_review")
+        if intent_state not in {"dry_run", "manual_review", "planned"}:
+            raise ValueError("intent_state must be dry_run, manual_review or planned")
         now = datetime.fromisoformat(now_utc.replace("Z", "+00:00"))
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
@@ -525,7 +645,8 @@ class NixoStore:
             )
             if cur.rowcount != 1:
                 return "duplicate"
-            status = "dry_run_planned" if intent_state == "dry_run" else "manual_review"
+            status = {"dry_run": "dry_run_planned", "planned": "live_planned"}.get(
+                intent_state, "manual_review")
             db.execute("UPDATE signals SET status=? WHERE signal_id=?",
                        (status, int(signal_id)))
             return "created"

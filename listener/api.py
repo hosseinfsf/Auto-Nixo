@@ -15,11 +15,14 @@ Endpoints:
   GET  /api/channels          -> channels + per-channel risk/roulette settings
   GET  /api/channels/<chat_id>/settings -> one channel's settings
   PUT  /api/channels/<chat_id>/settings -> validate + persist settings
+  GET  /api/execution                   -> live-trading status (default on)
+  PUT  /api/execution {live_trading_enabled: bool} -> panel kill switch
 
 Settings persist to the engine database (ENGINE_DB_PATH) table
 telegram_channels.roulette_config_json -- the same store the execution
-planner reads. There is no parallel panel config store, and the panel
-cannot enable live trading (execution stays dry-run/gated).
+planner reads. There is no parallel panel config store. Live trading is
+ON by default (engine_settings.live_trading_enabled, absent = on); the
+panel toggle is the kill switch and persists to the same engine DB.
 """
 import os
 import sys
@@ -83,9 +86,18 @@ def get_db():
 
 
 
-def _execution_status():
-    """Live trading is gated off; the panel can never enable it."""
-    return {"mode": "dry_run", "live_trading_enabled": False, "live_gated": True}
+def _execution_status(store=None):
+    """Actual live-trading setting from the engine DB (default ON)."""
+    try:
+        store = store or _engine_store()
+        enabled = store.get_live_trading_enabled()
+    except Exception:
+        # Engine DB not configured yet: the default is still ON, and the
+        # planner will read the same default once the DB exists.
+        enabled = True
+    return {"mode": "live" if enabled else "dry_run",
+            "live_trading_enabled": enabled, "live_gated": False,
+            "kill_switch": "panel"}
 
 
 def _engine_store():
@@ -201,7 +213,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "unauthorized"}, 401)
             return
 
-        if path == "/api/channels":
+        if path == "/api/execution":
+            self._json({"execution": _execution_status()})
+
+        elif path == "/api/channels":
             try:
                 store = _engine_store()
             except RuntimeError as e:
@@ -294,6 +309,24 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "unauthorized"}, 401)
             return
         path = urlparse(self.path).path
+        if path == "/api/execution":
+            try:
+                body = self._read_body()
+            except Exception as e:
+                self._json({"error": str(e)}, 400)
+                return
+            enabled = body.get("live_trading_enabled") if isinstance(body, dict) else None
+            if not isinstance(enabled, bool):
+                self._json({"error": "live_trading_enabled must be a boolean"}, 400)
+                return
+            try:
+                store = _engine_store()
+            except RuntimeError as e:
+                self._json({"error": str(e)}, 503)
+                return
+            store.set_live_trading_enabled(enabled)
+            self._json({"execution": _execution_status(store)})
+            return
         if not (path.startswith("/api/channels/") and path.endswith("/settings")):
             self._json({"error": "not found"}, 404)
             return

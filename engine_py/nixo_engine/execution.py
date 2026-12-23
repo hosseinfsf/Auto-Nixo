@@ -1,4 +1,11 @@
-"""Safe MT5 risk planner. This stage only persists dry-run plans; it never sends OPEN."""
+"""MT5 risk planner/executor.
+
+Live trading is ON by default (Mota, 2026-12-23) and is controlled by the
+engine-DB setting the panel toggles (kill switch). When on, a validated,
+risk-sized plan is persisted first (idempotent client_order_id), then OPEN
+is sent to MT5 per order. When off, plans persist as dry-run only and no
+OPEN is ever sent. All risk validation applies in both modes.
+"""
 from __future__ import annotations
 
 import argparse
@@ -51,7 +58,10 @@ def floor_volume(value: float, step: float, maximum: float) -> float:
 
 
 class DryRunExecutionPlanner:
-    """Build and persist channel-isolated, risk-sized MT5 dry-run intents."""
+    """Build channel-isolated, risk-sized MT5 intents; send OPEN when live.
+
+    Name kept for compatibility with existing imports/tests.
+    """
 
     def __init__(self, store: NixoStore, link: Any, *,
                  login_by_profile: dict[str, int] | None = None,
@@ -154,10 +164,11 @@ class DryRunExecutionPlanner:
                 raise ExecutionDeferred("MT5 did not return an account snapshot")
             if int(account.get("LOGIN", "0") or 0) != login:
                 raise ExecutionDeferred("MT5 account snapshot login mismatch")
+            live = self.store.get_live_trading_enabled()
             trade_mode = account.get("TRADE_MODE", "").lower()
-            if trade_mode == "real":
-                raise ExecutionReview("real_account_not_allowed_in_dry_run_stage")
-            if trade_mode not in {"demo", "contest"}:
+            if trade_mode == "real" and not live:
+                raise ExecutionReview("real_account_blocked_live_trading_off")
+            if trade_mode not in {"demo", "contest", "real"}:
                 raise ExecutionReview("unknown_or_unsupported_account_mode")
             equity = _number(account, "EQUITY", minimum=0.0000001)
 
@@ -278,8 +289,9 @@ class DryRunExecutionPlanner:
             margin_mode = str(account.get("MARGIN_MODE", "hedging")).lower()
             expected_positions = 1 if margin_mode == "netting" else order_count
             plan = {
-                "dry_run": True, "execution_enabled": False,
-                "execution_intent": "dry_run_only", "live_open_allowed": False,
+                "dry_run": not live, "execution_enabled": live,
+                "execution_intent": "live" if live else "dry_run_only",
+                "live_open_allowed": live,
                 "account_id": context["account_id"], "mt5_login": login,
                 "trade_mode": trade_mode, "channel_id": int(context["source_chat_id"]),
                 "channel_label": context["channel_label"],
@@ -310,19 +322,27 @@ class DryRunExecutionPlanner:
             result = self.store.create_dry_run_intent(
                 signal_id=signal_id, client_order_id=client_id, plan=plan,
                 now_utc=datetime.now(timezone.utc).isoformat(),
+                intent_state="planned" if live else "dry_run",
             )
             if result != "created":
                 return {"signal_id": signal_id, "state": "blocked", "reason": result}
-            return {"signal_id": signal_id, "state": "dry_run",
-                    "client_order_id": client_id, "risk_pct": risk_pct,
-                    "planned_risk": planned_risk, "order_count": order_count}
+            if not live:
+                return {"signal_id": signal_id, "state": "dry_run",
+                        "client_order_id": client_id, "risk_pct": risk_pct,
+                        "planned_risk": planned_risk, "order_count": order_count}
+            return await self._send_open_orders(
+                signal_id=signal_id, login=login, client_id=client_id,
+                orders=orders, risk_pct=risk_pct, planned_risk=planned_risk,
+                order_count=order_count)
         except ExecutionDeferred as exc:
             return {"signal_id": signal_id, "state": "deferred", "reason": str(exc)}
         except ExecutionReview as exc:
             client_id = self._client_order_id(context)
+            live = self.store.get_live_trading_enabled()
             review_plan = {
-                "dry_run": True, "execution_enabled": False,
-                "execution_intent": "dry_run_only", "live_open_allowed": False,
+                "dry_run": not live, "execution_enabled": live,
+                "execution_intent": "live" if live else "dry_run_only",
+                "live_open_allowed": live,
                 "review_required": True, "review_code": str(exc),
                 "account_id": context["account_id"],
                 "channel_id": int(context["source_chat_id"]),
@@ -334,6 +354,71 @@ class DryRunExecutionPlanner:
             )
             return {"signal_id": signal_id, "state": "manual_review",
                     "reason": str(exc), "recorded": result == "created"}
+
+
+    async def _send_open_orders(self, *, signal_id, login, client_id, orders,
+                                risk_pct, planned_risk, order_count):
+        """Forward a persisted live plan to MT5, one OPEN per order.
+
+        The intent row already exists (state 'planned') with a deterministic
+        client_order_id, so retries/duplicates cannot re-send. Timeout or
+        connection loss after sending marks the intent 'uncertain' and is
+        never auto-retried; an MT5 ERROR marks it 'rejected'.
+        """
+        # Re-check the kill switch immediately before sending: if Mota
+        # switched live off while this signal was being planned, do not send.
+        if not self.store.get_live_trading_enabled():
+            self.store.update_execution_intent_state(
+                client_id, "rejected", {"reason": "live_trading_switched_off"})
+            return {"signal_id": signal_id, "state": "dry_run",
+                    "reason": "live_trading_switched_off",
+                    "client_order_id": client_id, "risk_pct": risk_pct,
+                    "planned_risk": planned_risk, "order_count": order_count}
+        self.store.update_execution_intent_state(client_id, "sent")
+        responses = []
+        for order in orders:
+            fields = {
+                "SYMBOL": order["symbol"], "SIDE": order["side"],
+                "TYPE": order["order_type"], "LOTS": order["lots"],
+                "ENTRY": order["entry"], "SL": order["sl"],
+                "TP": order["tps"][0],
+                "CLIENT_ORDER_ID": order["broker_comment"],
+                "COMMENT": order["broker_comment"],
+            }
+            try:
+                if hasattr(self.link, "send_open"):
+                    response = await self.link.send_open(login, fields)
+                else:
+                    outgoing = dict(fields)
+                    outgoing["TPS"] = str(outgoing.pop("TP"))
+                    response = await self.link.request(
+                        login, "OPEN", outgoing, timeout=self.request_timeout)
+            except (ConnectionError, asyncio.TimeoutError, OSError,
+                    PermissionError) as exc:
+                self.store.update_execution_intent_state(
+                    client_id, "uncertain",
+                    {"error": str(exc), "responses": responses})
+                return {"signal_id": signal_id, "state": "uncertain",
+                        "reason": str(exc), "client_order_id": client_id,
+                        "risk_pct": risk_pct, "planned_risk": planned_risk,
+                        "order_count": order_count}
+            fields_out = (dict(response.fields) if hasattr(response, "fields")
+                          else dict(response))
+            responses.append(fields_out)
+            if fields_out.get("CMD") == "ERROR":
+                self.store.update_execution_intent_state(
+                    client_id, "rejected", {"responses": responses})
+                return {"signal_id": signal_id, "state": "rejected",
+                        "reason": fields_out.get("MSG", "mt5_error"),
+                        "client_order_id": client_id, "risk_pct": risk_pct,
+                        "planned_risk": planned_risk,
+                        "order_count": order_count}
+        self.store.update_execution_intent_state(
+            client_id, "acknowledged", {"responses": responses})
+        return {"signal_id": signal_id, "state": "acknowledged",
+                "client_order_id": client_id, "risk_pct": risk_pct,
+                "planned_risk": planned_risk, "order_count": order_count,
+                "responses": responses}
 
 
 class DryRunWorker:
@@ -375,24 +460,30 @@ async def _run(args) -> int:
         except (TypeError, ValueError) as exc:
             logging.warning("Rejected malformed MT5 %s event: %s", command, exc)
 
-    server = NixoLinkServer(host, port, token, dry_run=True, on_event=on_mt5_event)
+    server = NixoLinkServer(host, port, token,
+                            dry_run=not store.get_live_trading_enabled(),
+                            on_event=on_mt5_event)
     planner = DryRunExecutionPlanner(
         store, server, login_by_profile=config.get("profile_login_map", {}),
     )
     worker = DryRunWorker(planner)
     await server.start()
-    logging.info("Nixo dry-run planner listening on %s:%s; OPEN is disabled", host, server.port)
+    logging.info("Nixo planner listening on %s:%s; live trading %s "
+                 "(panel kill switch in engine DB)", host, server.port,
+                 "ON" if store.get_live_trading_enabled() else "OFF (dry-run)")
     try:
         while True:
+            # Panel kill switch takes effect without a restart.
+            server.dry_run = not store.get_live_trading_enabled()
             result = await worker.process_one()
             if args.once:
                 if result is not None:
-                    logging.info("Dry-run result: %s", result)
+                    logging.info("Execution result: %s", result)
                 return 0
             if result is None or result.get("state") == "deferred":
                 await asyncio.sleep(args.poll_interval)
             else:
-                logging.info("Dry-run result: %s", result)
+                logging.info("Execution result: %s", result)
     except KeyboardInterrupt:
         return 0
     finally:
@@ -400,7 +491,7 @@ async def _run(args) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Nixo risk planner (dry-run only; no OPEN commands).")
+    parser = argparse.ArgumentParser(description="Nixo risk planner/executor (live by default; panel kill switch).")
     parser.add_argument("--config", required=True, help="engine JSON config")
     parser.add_argument("--engine-db", required=True)
     parser.add_argument("--poll-interval", type=float, default=0.5)
