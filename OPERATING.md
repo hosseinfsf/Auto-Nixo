@@ -65,11 +65,17 @@ each channel's own validity window (default 180 seconds). The shared queue is
 If the test fails: check that the EA is running, the token matches, and
 `netstat` shows 9123 listening.
 
-## 4. Dry-run first (no real orders)
+## 4. Live trading ON by default (panel kill switch)
 
-Default mode for a new input is `shadow`: signals are parsed, validated and
-sized, and the plan is recorded — but nothing is sent to MT5. Use it to
-confirm parsing and sizing before going live.
+Per Mota's explicit decision (2026-12-23), the Python engine
+(`engine_py`) executes real orders by default: signals are parsed,
+validated and risk-sized, an idempotent intent is persisted, then `OPEN`
+is sent to MT5 (real accounts included; EA `InpAllowReal=true` default).
+The kill switch is the panel toggle (listener panel, «معاملات واقعی»),
+persisted as `engine_settings.live_trading_enabled` in the engine DB
+(absent = on). Switching it off stops `OPEN` immediately without a
+restart and returns to dry-run plans only. The legacy Dart modes below
+are historical.
 
 Dashboard → **Roulette** / profile mode:
 
@@ -80,7 +86,10 @@ Dashboard → **Roulette** / profile mode:
 | `auto` | Send to MT5 |
 | `off` | Ignore the signal |
 
-Also keep `mt5_dry_run=1` in settings until the first live demo. Telegram queue messages have an additional fail-closed gate: `listener_queue_allow_execution` defaults to `false`, so they remain in Dry Run even if the global setting is changed. Do not enable it during initial integration testing.
+Legacy Dart settings (`mt5_dry_run`, `listener_queue_allow_execution`)
+do not gate the Python engine; its authoritative switch is the panel
+kill switch above. Example config defaults are `dry_run=false`,
+`allow_real=true`.
 
 ## 5. Demo execution test
 
@@ -125,10 +134,9 @@ Variables; attach only one NixoLink instance to each MT5 terminal. For a
 and order history before taking any recovery action. Do not clear a reservation
 until the broker-side result (including any partial TP legs) is reconciled.
 
-Queue execution requires `listener_queue_allow_execution=true`, global
-`mt5_dry_run=0`, and a source profile in `auto`. Keep the queue option
-`false` during integration and validation. No trading permission is enabled
-by this change.
+For the Python engine, queue signals execute when live trading is on
+(the default) unless the panel kill switch is off. Legacy Dart queue
+gates above do not apply to `engine_py`.
 
 ## 6. Stop / restart
 

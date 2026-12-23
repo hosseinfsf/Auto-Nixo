@@ -44,7 +44,9 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         w.close()
         await w.wait_closed()
 
-    async def test_dry_run_blocks_open(self):
+    async def test_live_is_default_and_kill_switch_blocks_open(self):
+        self.assertFalse(self.server.dry_run)  # live ON by default
+        self.server.dry_run = True  # panel kill switch off
         with self.assertRaises(PermissionError):
             await self.server.send_open(123, {"SYMBOL": "XAUUSD"})
 

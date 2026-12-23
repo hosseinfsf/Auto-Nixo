@@ -4,8 +4,8 @@
   "api_token": "",
   "database_path": "data/nixo_engine.sqlite3",
   "listener_queue_db_path": "../listener/data/listener_queue.db",
-  "dry_run": true,
-  "allow_real": false,
+  "dry_run": false,
+  "allow_real": true,
   "telegram_accounts": [
     {
       "account_id": "telegram-default",
