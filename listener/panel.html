@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>پنل مدیریت نیکسو</title>
+<style>
+  :root{--bg:#0f1420;--card:#1a2233;--line:#2b3852;--text:#eef2f8;--muted:#9fb0c7;
+        --accent:#2f7cf6;--ok:#2ea36b;--err:#d64545;--warn:#b8860b}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:Tahoma,system-ui,sans-serif;background:var(--bg);color:var(--text)}
+  main{max-width:860px;margin:0 auto;padding:16px}
+  h1{font-size:1.3rem;margin:8px 0 4px}
+  .sub{color:var(--muted);font-size:.9rem;margin-bottom:14px}
+  .banner{border:1px solid var(--warn);background:#2a2110;color:#ffd98a;border-radius:10px;
+          padding:12px 14px;margin-bottom:14px;font-weight:bold}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+  label{display:block;font-size:.88rem;color:var(--muted);margin-bottom:6px}
+  input,select{width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);
+               background:#0d1220;color:var(--text);font-size:1rem}
+  input[type=checkbox]{width:auto;transform:scale(1.3);margin-inline-end:8px}
+  .check{display:flex;align-items:center;color:var(--text);font-size:1rem;padding-top:26px}
+  button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:12px 22px;
+         font-size:1rem;cursor:pointer}
+  button:disabled{opacity:.5;cursor:wait}
+  #feedback{margin-top:12px;min-height:1.4em;font-weight:bold}
+  #feedback.ok{color:var(--ok)} #feedback.err{color:var(--err)}
+  .hint{color:var(--muted);font-size:.82rem;margin-top:4px}
+</style>
+</head>
+<body>
+<main>
+  <h1>پنل مدیریت نیکسو</h1>
+  <div class="sub">تنظیمات ریسک و رولت هر کانال — همین تنظیمات مستقیم در دیتابیس موتور ذخیره می‌شود.</div>
+  <div class="banner" id="mode-banner">حالت آزمایشی (Dry-Run) — معاملات واقعی قفل است و از این پنل فعال نمی‌شود.</div>
+
+  <section class="card">
+    <div class="grid">
+      <div>
+        <label for="token">توکن API لیسنر</label>
+        <input id="token" type="password" autocomplete="off" placeholder="LISTENER_API_TOKEN">
+        <div class="hint">فقط در همین مرورگر (session) نگه داشته می‌شود.</div>
+      </div>
+      <div>
+        <label for="channel">کانال</label>
+        <select id="channel"></select>
+      </div>
+    </div>
+    <div style="margin-top:12px"><button id="load" type="button">بارگذاری کانال‌ها</button></div>
+  </section>
+
+  <form class="card" id="settings-form">
+    <div class="grid">
+      <div><label class="check"><input id="enabled" type="checkbox"> رولت فعال</label></div>
+      <div><label for="model">مدل رولت</label>
+        <select id="model">
+          <option value="volume">حجمی (volume)</option>
+          <option value="order">تعداد اردر (order)</option>
+          <option value="combined">ترکیبی (combined)</option>
+          <option value="off">خاموش (off)</option>
+        </select></div>
+      <div><label for="base_risk_pct">ریسک پایه هر معامله (٪ از اکوئیتی)</label>
+        <input id="base_risk_pct" type="number" step="0.01" min="0.01" required></div>
+      <div><label for="rr">ریسک به ریوارد</label>
+        <select id="rr">
+          <option value="1.5">۱ به ۱٫۵</option>
+          <option value="2">۱ به ۲</option>
+          <option value="2.5">۱ به ۲٫۵</option>
+          <option value="3">۱ به ۳</option>
+          <option value="custom">سفارشی…</option>
+        </select></div>
+      <div id="rr-custom-wrap" hidden><label for="rr_custom">نسبت سفارشی (مثلاً 1.8)</label>
+        <input id="rr_custom" type="number" step="0.1" min="0.1"></div>
+      <div><label for="commission_per_lot">کمیسیون هر لات (واحد ارز حساب)</label>
+        <input id="commission_per_lot" type="number" step="0.01" min="0" required>
+        <div class="hint">داخل سقف ریسک حساب می‌شود.</div></div>
+      <div><label for="slippage_per_lot">بافر اسلیپیج هر لات</label>
+        <input id="slippage_per_lot" type="number" step="0.01" min="0" required></div>
+      <div><label for="max_risk_pct">حداکثر ریسک رولت (٪)</label>
+        <input id="max_risk_pct" type="number" step="0.1" min="0.1" required></div>
+      <div><label for="activation_trigger_pct">آستانه فعال‌سازی رولت (٪ رشد)</label>
+        <input id="activation_trigger_pct" type="number" step="0.1" min="0" required></div>
+      <div><label for="volume_step_factor">ضریب رشد حجم هر پله</label>
+        <input id="volume_step_factor" type="number" step="0.1" min="1" required></div>
+      <div><label for="max_steps">حداکثر پله رولت</label>
+        <input id="max_steps" type="number" step="1" min="1" required></div>
+      <div><label for="initial_order_count">تعداد اردر اولیه</label>
+        <input id="initial_order_count" type="number" step="1" min="1" required></div>
+      <div><label for="max_order_count">حداکثر تعداد اردر</label>
+        <input id="max_order_count" type="number" step="1" min="1" required></div>
+    </div>
+    <div style="margin-top:16px"><button id="save" type="submit">ذخیره تنظیمات</button></div>
+    <div id="feedback" role="status"></div>
+  </form>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const numFields = ["base_risk_pct","commission_per_lot","slippage_per_lot","max_risk_pct",
+  "activation_trigger_pct","volume_step_factor"];
+const intFields = ["max_steps","initial_order_count","max_order_count"];
+let channels = [];
+
+function feedback(msg, ok){
+  const f = $("feedback"); f.textContent = msg; f.className = ok ? "ok" : "err";
+}
+function token(){ return $("token").value.trim(); }
+async function api(path, options){
+  const res = await fetch(path, Object.assign({}, options, {
+    headers: {"Content-Type":"application/json","Authorization":"Bearer " + token()}
+  }));
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok) throw new Error(data.error || ("خطای " + res.status));
+  return data;
+}
+function fillForm(settings){
+  $("enabled").checked = !!settings.enabled;
+  $("model").value = settings.model;
+  numFields.concat(intFields).forEach(k => { $(k).value = settings[k]; });
+  const rr = String(settings.risk_reward_ratio);
+  if(["1.5","2","2.5","3"].includes(rr)){ $("rr").value = rr; $("rr-custom-wrap").hidden = true; }
+  else { $("rr").value = "custom"; $("rr_custom").value = rr; $("rr-custom-wrap").hidden = false; }
+}
+function currentChannel(){
+  return channels.find(c => String(c.chat_id) === $("channel").value);
+}
+async function loadChannels(){
+  sessionStorage.setItem("nixo_panel_token", token());
+  const data = await api("/api/channels");
+  channels = data.channels || [];
+  const sel = $("channel"); sel.innerHTML = "";
+  channels.forEach(c => {
+    const opt = document.createElement("option");
+    opt.value = c.chat_id;
+    opt.textContent = (c.label || c.chat_id) + " (" + c.chat_id + ")";
+    sel.appendChild(opt);
+  });
+  if(data.execution && data.execution.live_trading_enabled){
+    $("mode-banner").textContent = "معاملات واقعی فعال است.";
+  }
+  if(channels.length){ fillForm(channels[0].settings); feedback("کانال‌ها بارگذاری شد.", true); }
+  else feedback("کانالی در دیتابیس موتور ثبت نشده است.", false);
+}
+$("load").addEventListener("click", () =>
+  loadChannels().catch(e => feedback("خطا: " + e.message, false)));
+$("channel").addEventListener("change", () => {
+  const c = currentChannel(); if(c) fillForm(c.settings);
+});
+$("rr").addEventListener("change", () => {
+  $("rr-custom-wrap").hidden = $("rr").value !== "custom";
+});
+$("settings-form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const c = currentChannel();
+  if(!c){ feedback("اول کانال‌ها را بارگذاری کنید.", false); return; }
+  const rr = $("rr").value === "custom" ? parseFloat($("rr_custom").value)
+                                        : parseFloat($("rr").value);
+  const settings = {enabled: $("enabled").checked, model: $("model").value,
+                    risk_reward_ratio: rr};
+  numFields.forEach(k => { settings[k] = parseFloat($(k).value); });
+  intFields.forEach(k => { settings[k] = parseInt($(k).value, 10); });
+  $("save").disabled = true;
+  try{
+    const data = await api("/api/channels/" + c.chat_id + "/settings",
+      {method: "PUT", body: JSON.stringify({settings})});
+    c.settings = data.settings; fillForm(data.settings);
+    feedback("تنظیمات ذخیره شد و موتور همین مقادیر را می‌خواند.", true);
+  }catch(e){ feedback("ذخیره نشد: " + e.message, false); }
+  finally{ $("save").disabled = false; }
+});
+$("token").value = sessionStorage.getItem("nixo_panel_token") || "";
+if($("token").value) loadChannels().catch(e => feedback("خطا: " + e.message, false));
+</script>
+</body>
+</html>

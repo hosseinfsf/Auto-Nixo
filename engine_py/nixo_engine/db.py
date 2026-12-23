@@ -249,6 +249,107 @@ class NixoStore:
                 raise KeyError(chat_id)
             return dict(row)
 
+    # -- Panel settings: single source of truth -------------------------
+    # The management panel reads/writes these methods only. They persist to
+    # telegram_channels.roulette_config_json (+ roulette_enabled/model
+    # columns), which is exactly what the execution planner reads, so panel
+    # edits and engine behaviour cannot drift apart.
+
+    @staticmethod
+    def _merged_channel_settings(row: dict[str, Any]) -> dict[str, Any]:
+        from dataclasses import asdict, fields
+
+        from .roulette import RouletteConfig
+
+        try:
+            cfg = json.loads(row.get("roulette_config_json") or "{}")
+        except (TypeError, ValueError):
+            cfg = {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+        allowed = {item.name for item in fields(RouletteConfig)}
+        data = {k: v for k, v in cfg.items() if k in allowed}
+        # Columns win for enabled/model, mirroring the execution path.
+        data["enabled"] = bool(row["roulette_enabled"]) and bool(data.get("enabled", True))
+        data["model"] = str(row["roulette_model"])
+        merged = asdict(RouletteConfig(**data))
+        merged["enabled"] = bool(merged["enabled"])
+        return merged
+
+    def list_channels(self) -> list[dict[str, Any]]:
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT * FROM telegram_channels ORDER BY chat_id"
+            ).fetchall()
+        return [
+            {
+                "chat_id": int(row["chat_id"]),
+                "label": row["label"],
+                "trading_profile_id": row["trading_profile_id"],
+                "enabled": bool(row["enabled"]),
+                "settings": self._merged_channel_settings(dict(row)),
+            }
+            for row in rows
+        ]
+
+    def get_channel_settings(self, chat_id: int) -> dict[str, Any]:
+        row = self.get_channel(chat_id)
+        return {
+            "chat_id": int(row["chat_id"]),
+            "label": row["label"],
+            "trading_profile_id": row["trading_profile_id"],
+            "enabled": bool(row["enabled"]),
+            "settings": self._merged_channel_settings(row),
+        }
+
+    def update_channel_settings(
+        self, chat_id: int, settings: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Validate and persist per-channel roulette/risk settings.
+
+        Partial updates merge over current settings. Unknown keys are
+        ignored, consistent with Phase 1 config handling; known keys with
+        invalid types/values raise ValueError and nothing is written.
+        """
+        from dataclasses import asdict, fields
+
+        from .roulette import RouletteConfig
+
+        if not isinstance(settings, dict):
+            raise ValueError("settings must be an object")
+        current = self.get_channel_settings(chat_id)["settings"]
+        allowed = {item.name for item in fields(RouletteConfig)}
+        merged = dict(current)
+        for key, value in settings.items():
+            if key in allowed:
+                merged[key] = value
+        int_fields = {"max_steps", "initial_order_count", "max_order_count"}
+        for key in int_fields:
+            if isinstance(merged[key], bool) or not isinstance(merged[key], int):
+                raise ValueError(f"{key} must be an integer")
+        if not isinstance(merged["enabled"], bool):
+            raise ValueError("enabled must be a boolean")
+        if not isinstance(merged["model"], str):
+            raise ValueError("model must be a string")
+        config = RouletteConfig(**merged)
+        config.validate()
+        normalized = asdict(config)
+        with self.transaction() as db:
+            cur = db.execute(
+                """UPDATE telegram_channels SET roulette_enabled=?,
+                   roulette_model=?, roulette_config_json=?,
+                   updated_at=CURRENT_TIMESTAMP WHERE chat_id=?""",
+                (
+                    int(normalized["enabled"]),
+                    normalized["model"],
+                    json.dumps(normalized, separators=(",", ":"), sort_keys=True),
+                    int(chat_id),
+                ),
+            )
+            if cur.rowcount != 1:
+                raise KeyError(chat_id)
+        return self.get_channel_settings(chat_id)
+
     def get_channel_roulette_state(self, chat_id: int) -> dict[str, Any]:
         with self.connect() as db:
             row = db.execute("SELECT * FROM channel_roulette_states WHERE chat_id=?",
