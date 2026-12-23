@@ -34,7 +34,7 @@ class Connection:
 class NixoLinkServer:
     """Loopback-only TCP server; authentication and protocol match NixoLink.mq5."""
 
-    def __init__(self, host: str, port: int, token: str, *, dry_run: bool = True,
+    def __init__(self, host: str, port: int, token: str, *, dry_run: bool = False,
                  on_event: EventHandler | None = None, auth_timeout: float = 3.0):
         if host not in {"127.0.0.1", "::1", "localhost"}:
             raise ValueError("NixoLink server must bind to loopback")
@@ -150,7 +150,8 @@ class NixoLinkServer:
         if command not in SUPPORTED_COMMANDS:
             raise ValueError(f"unsupported NixoLink command: {command}")
         if command == "OPEN" and self.dry_run:
-            raise PermissionError("OPEN blocked: dry_run=true")
+            raise PermissionError(
+                "OPEN blocked: live trading is switched off (panel kill switch)")
         if timeout <= 0:
             raise ValueError("timeout must be positive")
         supplied = dict(fields or {})
@@ -173,7 +174,8 @@ class NixoLinkServer:
 
     async def send_open(self, login: int, fields: dict):
         if self.dry_run:
-            raise PermissionError("Live trading disabled; dry_run=true")
+            raise PermissionError(
+                "Live trading is switched off (panel kill switch)")
         required = {"SYMBOL", "SIDE", "TYPE", "LOTS", "SL", "TP", "CLIENT_ORDER_ID"}
         missing = required - fields.keys()
         if missing:
@@ -197,14 +199,13 @@ class NixoLinkServer:
             if ((side == "buy" and (sl >= entry or tp <= entry)) or
                     (side == "sell" and (sl <= entry or tp >= entry))):
                 raise ValueError("SL/TP geometry is invalid")
-            if not math.isclose(abs(tp-entry), 3.0*abs(entry-sl), rel_tol=1e-6, abs_tol=1e-8):
-                raise ValueError("TP must be exactly 3R from ENTRY")
+            # TP distance is the channel's selected reward:risk ratio
+            # (Phase 1), already applied by the planner; only geometry
+            # is validated here, never a fixed ratio.
         if order_type != "market" and entry <= 0:
             raise ValueError("pending orders require a positive ENTRY")
         if not str(fields["SYMBOL"]).strip() or not str(fields["CLIENT_ORDER_ID"]).strip():
             raise ValueError("SYMBOL and CLIENT_ORDER_ID are required")
-        if entry > 0 and not math.isclose(abs(tp-entry), 3.0*abs(entry-sl), rel_tol=1e-6, abs_tol=1e-8):
-            raise ValueError("TP must be exactly 3R from ENTRY")
         outgoing = dict(fields)
         outgoing.pop("TP", None)
         outgoing["TPS"] = str(tp)

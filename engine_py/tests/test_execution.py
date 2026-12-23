@@ -46,6 +46,9 @@ class ExecutionPlannerTests(unittest.IsolatedAsyncioTestCase):
         self.store = NixoStore(Path(self.tmp.name) / "engine.db")
         self.store.ensure_account("mt5-demo", "Demo Profile")
         self.store.ensure_channel(-100123, "Gold Signals", "mt5-demo")
+        # Live trading is ON by default; these planner tests exercise the
+        # kill-switch-off (dry-run) behavior. Live paths: test_live_trading.
+        self.store.set_live_trading_enabled(False)
         self.link = FakeLink()
         self.planner = DryRunExecutionPlanner(self.store, self.link)
         self.parser = SignalProcessor(self.store)
@@ -241,7 +244,7 @@ class ExecutionPlannerTests(unittest.IsolatedAsyncioTestCase):
         self.parse(signal_id)
         result = await self.planner.process_signal(signal_id)
         self.assertEqual(result["state"], "manual_review")
-        self.assertEqual(result["reason"], "real_account_not_allowed_in_dry_run_stage")
+        self.assertEqual(result["reason"], "real_account_blocked_live_trading_off")
         self.assertEqual(self.intent(signal_id)["state"], "manual_review")
         self.assertNotIn("OPEN", [call[1] for call in self.link.calls])
 
@@ -361,6 +364,7 @@ class NixoLinkDryRunIntegrationTests(unittest.IsolatedAsyncioTestCase):
             store = NixoStore(Path(tmp) / "engine.db")
             store.ensure_account("mt5-demo", "Demo Profile")
             store.ensure_channel(-100123, "Gold Signals", "mt5-demo")
+            store.set_live_trading_enabled(False)  # kill switch off
             item = store.record_channel_signal(
                 chat_id=-100123, message_id=700, edit_version=0, event_type="new",
                 telegram_date_utc=None, validity_seconds=180,

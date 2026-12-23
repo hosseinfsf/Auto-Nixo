@@ -12,7 +12,8 @@
 //|  2. Put the same long random token in the EA input InpAuthToken   |
 //|     and in engine_config.json ("api_token").                      |
 //|  3. Attach the EA to ANY one chart (symbol does not matter).      |
-//|  4. REAL accounts are blocked unless InpAllowReal = true.         |
+//|  4. REAL accounts allowed by default (InpAllowReal=true); the    |
+//|     engine panel kill switch gates whether OPEN is sent.         |
 //+------------------------------------------------------------------+
 #property copyright "NIXO LITE"
 #property version   "2.00"
@@ -29,7 +30,7 @@ input int    InpReconnectSec  = 2;         // delay between reconnect attempts
 input int    InpRxTimeoutSec  = 6;         // no data from engine for this long => reconnect
 input int    InpTimerMs       = 20;        // poll period (latency of commands)
 input int    InpMagicBase     = 700000;    // used when the engine sends no magic
-input bool   InpAllowReal     = false;    // explicit opt-in required for REAL accounts
+input bool   InpAllowReal     = true;     // REAL accounts allowed by default; engine panel kill switch still gates OPEN
 input bool   InpCloseAllAll   = false;     // CLOSE_ALL scope: false = only NX-tagged trades
 input double InpMarginUsePct  = 80.0;      // max share of free margin one order may use
 input int    InpMaxTickAgeSec = 180;       // quote older than this => market treated as closed

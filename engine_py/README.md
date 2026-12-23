@@ -13,12 +13,13 @@ Telegram Listener or the MQL5 EA.
   win +1, loss -1, flat unchanged.
 - Enabled means configured/on; the growth trigger still controls when the
   progressive volume multiplier activates.
-- The risk planner is wired in dry-run mode only. It sends read-only MT5
-  requests (`GET_ACCOUNT`, `GET_SYMBOL_INFO`, `GET_RISK_PER_LOT`) and persists
-  a `dry_run` plan; it never sends `OPEN`.
-- Real accounts are rejected by the planner, and the EA keeps
-  `InpAllowReal=false`.
-- Real-account permission remains blocked by the EA input `InpAllowReal=false`.
+- Live trading is ON by default (Mota's explicit decision, 2026-12-23).
+  The planner sends read-only MT5 requests to size the plan, persists an
+  idempotent intent, then sends `OPEN` per order. The panel toggle
+  (`engine_settings.live_trading_enabled` in the engine DB, absent = on)
+  is the kill switch: off means dry-run plans only, no `OPEN`, and real
+  accounts are rejected. It takes effect without a restart.
+- The EA defaults `InpAllowReal=true`; the engine kill switch gates `OPEN`.
 
 ## MT5 wire contract
 
@@ -29,7 +30,7 @@ The first message is `CMD=AUTH|TOKEN=...`; commands include OPEN, MODIFY,
 CLOSE, CANCEL, CLOSE_ALL, GET_ACCOUNT, GET_POSITIONS, GET_SYMBOL_INFO and
 GET_RISK_PER_LOT. The Python `NixoLinkServer` binds only to loopback and handles authentication,
 heartbeats, and correlated read-only requests. The risk planner uses this
-protocol to size dry-run plans; the `OPEN` command remains blocked.
+protocol to size plans and, when live trading is on (default), send `OPEN`.
 
 ## Database
 
@@ -54,7 +55,7 @@ The test suite uses only the Python standard library.
 - The existing Listener pins Telethon 1.46.0 for Telegram User Account / MTProto; keep one session implementation rather than adding a second client stack. Pyrogram is archived and is not selected.
 - The asyncio TCP server and mock-EA test approach were reviewed against the MIT-licensed https://github.com/RAo797bit/mt5-multi-terminal-manager. Its JSON wire protocol and EA are incompatible with NixoLink, so Nixo uses its own KEY=VALUE protocol implementation.
 - Telegram-to-MT5 projects were audited for parser/test ideas. No source is copied from projects without a declared license or where parser behavior silently defaults missing trade direction/levels.
-- The server authenticates NixoLink, tracks ACCOUNT snapshots, correlates REQ_ID replies, and blocks OPEN while dry_run=true. The Listener queue consumer persists raw channel events, the strict parser validates them, and the risk planner creates non-executing dry-run intents. Actual order submission and closed-trade roulette reconciliation are not enabled.
+- The server authenticates NixoLink, tracks ACCOUNT snapshots, correlates REQ_ID replies, and blocks OPEN only while live trading is switched off in the panel. The Listener queue consumer persists raw channel events, the strict parser validates them, and the risk planner persists an intent then submits orders when live is on (default).
 
 ## Telegram Listener queue handoff (raw inbox only)
 
@@ -105,7 +106,7 @@ Normalized parse results and rejection reasons are stored in
 intents and sends no MT5 commands. Live execution remains disabled.
 
 
-## Risk planning and MT5 dry-run stage
+## Risk planning and MT5 execution
 
 After the Listener queue consumer and strict parser are running, start the
 risk planner. It also hosts the authenticated NixoLink TCP server:
@@ -150,10 +151,11 @@ price selection. Real accounts, stale quotes, closed markets, unsupported
 symbols, invalid SL/TP geometry, and ambiguous terminal routing are blocked
 or deferred.
 
-The planner stores a deterministic client-order ID and a dry-run intent with
+The planner stores a deterministic client-order ID and an intent with
 the full risk calculation. Order roulette divides the channel's total risk
-budget among its requested order count. It does not send `OPEN`, `MODIFY`,
-`CLOSE`, or any other trading command. Roulette progression still waits for
+budget among its requested order count. When live trading is on (default)
+it sends one `OPEN` per planned order; timeouts mark the intent
+`uncertain` and are never auto-retried. Roulette progression still waits for
 reconciled, actual closed-trade outcomes; this stage does not fabricate wins
 or losses from acknowledgements.
 ## MT5 trade-history recovery after reconnect
@@ -182,6 +184,8 @@ recognized as one batch, which supports the expected same-signal netting case. H
 deal activity inside that window is outside this recovery pass.
 
 This is a history-recovery path only. It does not enable live order submission;
-`dry_run=true` and `InpAllowReal=false` remain unchanged. MetaEditor compilation
+`dry_run=false` / `allow_real=true` in the example config and
+`InpAllowReal=true` are the defaults; the panel kill switch overrides
+them at runtime. MetaEditor compilation
 and terminal/demo verification are still required before relying on the EA
 change in a live environment.
