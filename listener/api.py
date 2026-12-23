@@ -11,6 +11,15 @@ Endpoints:
   GET/POST /api/proxy/link    -> store an inert Telegram proxy URL as text only
   GET  /api/queue/stats       -> {total, pending, processed, failed, expired}
   GET  /api/queue/recent      -> {rows: [...]}
+  GET  /                      -> Persian RTL management panel (panel.html)
+  GET  /api/channels          -> channels + per-channel risk/roulette settings
+  GET  /api/channels/<chat_id>/settings -> one channel's settings
+  PUT  /api/channels/<chat_id>/settings -> validate + persist settings
+
+Settings persist to the engine database (ENGINE_DB_PATH) table
+telegram_channels.roulette_config_json -- the same store the execution
+planner reads. There is no parallel panel config store, and the panel
+cannot enable live trading (execution stays dry-run/gated).
 """
 import os
 import sys
@@ -34,6 +43,9 @@ PYTHON = sys.executable
 PORT = 9125
 MAX_BODY_SIZE = 65536  # 64 KB
 PANEL_ORIGIN = os.getenv("PANEL_ORIGIN", "http://127.0.0.1:9124")
+PANEL_FILE = BASE_DIR / "panel.html"
+# Engine SQLite DB (same file passed as --engine-db to the consumer).
+ENGINE_DB_PATH = os.getenv("ENGINE_DB_PATH", "")
 
 # Load .env
 try:
@@ -44,10 +56,8 @@ except ImportError:
 
 LISTENER_API_TOKEN = os.getenv("LISTENER_API_TOKEN", "")
 
-# Refuse to start without token
-if not LISTENER_API_TOKEN:
-    print("ERROR: LISTENER_API_TOKEN must be set in listener/.env")
-    sys.exit(1)
+# Server refuses to start without a token (see main()); importing
+# this module never grants access: _authorized() fails closed.
 
 
 def get_db():
@@ -72,10 +82,33 @@ def get_db():
     return conn
 
 
+
+def _execution_status():
+    """Live trading is gated off; the panel can never enable it."""
+    return {"mode": "dry_run", "live_trading_enabled": False, "live_gated": True}
+
+
+def _engine_store():
+    """Open the engine store, or raise RuntimeError with a clear message."""
+    if not ENGINE_DB_PATH:
+        raise RuntimeError(
+            "ENGINE_DB_PATH is not set; point it at the engine SQLite "
+            "database (the --engine-db file) in listener/.env"
+        )
+    engine_py = BASE_DIR.parent / "engine_py"
+    if str(engine_py) not in sys.path:
+        sys.path.insert(0, str(engine_py))
+    try:
+        from nixo_engine.db import NixoStore
+    except ImportError as exc:
+        raise RuntimeError(f"engine package not importable: {exc}") from exc
+    return NixoStore(ENGINE_DB_PATH)
+
+
 class Handler(BaseHTTPRequestHandler):
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", PANEL_ORIGIN)
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         self.send_header("Vary", "Origin")
 
@@ -88,6 +121,38 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _html(self, text, status=200):
+        body = text.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; script-src 'unsafe-inline'; "
+                         "style-src 'unsafe-inline'")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _channel_settings(self, chat_id, settings=None):
+        """GET (settings=None) or PUT one channel's risk/roulette settings."""
+        try:
+            store = _engine_store()
+        except RuntimeError as e:
+            self._json({"error": str(e)}, 503)
+            return
+        try:
+            if settings is None:
+                result = store.get_channel_settings(chat_id)
+            else:
+                result = store.update_channel_settings(chat_id, settings)
+        except KeyError:
+            self._json({"error": f"unknown channel: {chat_id}"}, 404)
+            return
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        result["execution"] = _execution_status()
+        self._json(result)
+
     def _read_body(self):
         length = int(self.headers.get("Content-Length", 0))
         if length > MAX_BODY_SIZE:
@@ -99,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorized(self):
         auth = self.headers.get("Authorization", "")
-        if not auth.startswith("Bearer "):
+        if not LISTENER_API_TOKEN or not auth.startswith("Bearer "):
             return False
         token = auth[7:]
         return hmac.compare_digest(token, LISTENER_API_TOKEN)
@@ -123,12 +188,38 @@ class Handler(BaseHTTPRequestHandler):
         if not self._validate_host_origin():
             self._json({"error": "forbidden"}, 403)
             return
+        path = urlparse(self.path).path
+        if path in ("/", "/panel", "/panel.html"):
+            # Static page only; every /api/* call still needs the token,
+            # which the operator pastes into the page (session storage).
+            try:
+                self._html(PANEL_FILE.read_text(encoding="utf-8"))
+            except OSError:
+                self._json({"error": "panel.html not found"}, 500)
+            return
         if not self._authorized():
             self._json({"error": "unauthorized"}, 401)
             return
-        path = urlparse(self.path).path
 
-        if path == "/api/listener/status":
+        if path == "/api/channels":
+            try:
+                store = _engine_store()
+            except RuntimeError as e:
+                self._json({"error": str(e)}, 503)
+                return
+            self._json({"channels": store.list_channels(),
+                        "execution": _execution_status()})
+
+        elif path.startswith("/api/channels/") and path.endswith("/settings"):
+            raw_id = path[len("/api/channels/"):-len("/settings")]
+            try:
+                chat_id = int(raw_id)
+            except ValueError:
+                self._json({"error": "chat_id must be an integer"}, 400)
+                return
+            self._channel_settings(chat_id)
+
+        elif path == "/api/listener/status":
             running = False
             pid = None
             if PID_FILE.exists():
@@ -194,6 +285,30 @@ class Handler(BaseHTTPRequestHandler):
 
         else:
             self._json({"error": "not found"}, 404)
+
+    def do_PUT(self):
+        if not self._validate_host_origin():
+            self._json({"error": "forbidden"}, 403)
+            return
+        if not self._authorized():
+            self._json({"error": "unauthorized"}, 401)
+            return
+        path = urlparse(self.path).path
+        if not (path.startswith("/api/channels/") and path.endswith("/settings")):
+            self._json({"error": "not found"}, 404)
+            return
+        raw_id = path[len("/api/channels/"):-len("/settings")]
+        try:
+            chat_id = int(raw_id)
+            body = self._read_body()
+        except Exception as e:
+            self._json({"error": str(e)}, 400)
+            return
+        settings = body.get("settings", body) if isinstance(body, dict) else None
+        if not isinstance(settings, dict):
+            self._json({"error": "settings must be an object"}, 400)
+            return
+        self._channel_settings(chat_id, settings)
 
     def do_POST(self):
         if not self._validate_host_origin():
@@ -316,6 +431,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    if not LISTENER_API_TOKEN:
+        print("ERROR: LISTENER_API_TOKEN must be set in listener/.env")
+        sys.exit(1)
     server = HTTPServer(("127.0.0.1", PORT), Handler)
     print(f"Listener API running on http://127.0.0.1:{PORT}")
     try:

@@ -64,3 +64,11 @@ windows/flutter/ephemeral/
 reports/*_secrets*
 *.csv
 *.pdf
+
+# Real local config (examples stay tracked)
+**/engine_config.json
+!**/engine_config.example.json
+**/telegram_proxy.json
+!**/telegram_proxy.example.json
+__pycache__/
+*.pyc
