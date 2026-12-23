@@ -171,9 +171,22 @@ class NixoStore:
 
     @staticmethod
     def _validate_roulette_config(cfg: dict[str, Any]) -> str:
+        # Validate the full per-channel config (including selectable
+        # risk_reward_ratio / commission_per_lot / slippage_per_lot) at save
+        # time, so an invalid ratio or cost never reaches the planner.
+        # Unknown keys are ignored and missing keys keep safe defaults,
+        # preserving compatibility with configs saved before Phase 1.
+        from dataclasses import fields
+
+        from .roulette import RouletteConfig
+
+        if not isinstance(cfg, dict):
+            raise ValueError("roulette config must be an object")
         model = str(cfg.get("model", "volume"))
-        if model not in {"volume", "order", "combined", "off"}:
-            raise ValueError("unsupported roulette model")
+        allowed = {item.name for item in fields(RouletteConfig)}
+        data = {k: v for k, v in cfg.items() if k in allowed}
+        data["model"] = model
+        RouletteConfig(**data).validate()
         return model
 
     def ensure_account(self, account_id: str, label: str,

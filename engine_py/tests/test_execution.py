@@ -112,6 +112,77 @@ class ExecutionPlannerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sell_plan["tp"], 2319.6)
         self.assertEqual(sell_plan["tps"], [2319.6])
 
+    async def test_selectable_1_to_2_ratio_applies_to_buy_and_sell(self):
+        self.store.ensure_channel(
+            -100123, "Gold Signals", "mt5-demo",
+            roulette_config={"model": "volume", "enabled": True,
+                             "base_risk_pct": 0.5, "risk_reward_ratio": 2.0})
+        buy_id = self.add_signal(message=22, text="BUY GOLD NOW SL 2340 TP1 2360")
+        self.parse(buy_id)
+        self.assertEqual((await self.planner.process_signal(buy_id))["state"], "dry_run")
+        buy_plan = json.loads(self.intent(buy_id)["plan_json"])
+        # entry 2350.1, SL distance 10.1, 1:2 -> +20.2
+        self.assertEqual(buy_plan["tp"], 2370.3)
+        self.assertEqual(buy_plan["risk_reward_ratio"], 2.0)
+        self.assertEqual(buy_plan["execution_intent"], "dry_run_only")
+        self.assertFalse(buy_plan["live_open_allowed"])
+
+        sell_id = self.add_signal(message=23, text="SELL GOLD NOW SL 2360 TP1 2340")
+        self.parse(sell_id)
+        self.assertEqual((await self.planner.process_signal(sell_id))["state"], "dry_run")
+        sell_plan = json.loads(self.intent(sell_id)["plan_json"])
+        # entry 2349.9, SL distance 10.1, 1:2 -> -20.2
+        self.assertEqual(sell_plan["tp"], 2329.7)
+        self.assertEqual(sell_plan["risk_reward_ratio"], 2.0)
+
+    async def test_commission_and_slippage_are_inside_risk_cap(self):
+        # Equity 10000, 0.5% budget = 50. Price risk 100/lot alone would
+        # allow 0.50 lots; +10/lot costs -> effective 110 -> 0.45 lots.
+        self.store.ensure_channel(
+            -100123, "Gold Signals", "mt5-demo",
+            roulette_config={"model": "volume", "enabled": True,
+                             "base_risk_pct": 0.5, "risk_reward_ratio": 2.0,
+                             "commission_per_lot": 7.0,
+                             "slippage_per_lot": 3.0})
+        signal_id = self.add_signal(message=24)
+        self.parse(signal_id)
+        result = await self.planner.process_signal(signal_id)
+        self.assertEqual(result["state"], "dry_run")
+        plan = json.loads(self.intent(signal_id)["plan_json"])
+        self.assertEqual(plan["risk_budget"], 50.0)
+        self.assertEqual(plan["price_risk_per_lot"], 100.0)
+        self.assertEqual(plan["commission_per_lot"], 7.0)
+        self.assertEqual(plan["slippage_per_lot"], 3.0)
+        self.assertEqual(plan["effective_risk_per_lot"], 110.0)
+        self.assertEqual(plan["lots_each"], 0.45)
+        self.assertAlmostEqual(plan["planned_risk"], 49.5)
+        self.assertLessEqual(plan["planned_risk"], plan["risk_budget"])
+        self.assertAlmostEqual(
+            plan["planned_price_risk"] + plan["planned_costs"],
+            plan["planned_risk"])
+
+    async def test_invalid_ratio_rejected_at_save_and_in_planner(self):
+        with self.assertRaises(ValueError):
+            self.store.ensure_channel(
+                -100123, "Gold Signals", "mt5-demo",
+                roulette_config={"risk_reward_ratio": 0})
+        with self.assertRaises(ValueError):
+            self.store.ensure_channel(
+                -100123, "Gold Signals", "mt5-demo",
+                roulette_config={"commission_per_lot": -1})
+        # Even if a bad config reaches the DB by another path, the planner
+        # must refuse it (manual review), never fall back to a guessed ratio.
+        with self.store.transaction() as db:
+            db.execute(
+                "UPDATE telegram_channels SET roulette_config_json=? WHERE chat_id=-100123",
+                (json.dumps({"risk_reward_ratio": -2}),))
+        signal_id = self.add_signal(message=25)
+        self.parse(signal_id)
+        result = await self.planner.process_signal(signal_id)
+        self.assertEqual(result["state"], "manual_review")
+        self.assertIn("invalid_roulette_settings", result["reason"])
+        self.assertNotIn("OPEN", [call[1] for call in self.link.calls])
+
     async def test_roulette_state_is_independent_per_channel(self):
         self.store.ensure_channel(-100222, "Forex Signals", "mt5-demo",
                                   roulette_config={"model": "volume", "enabled": True,
