@@ -46,6 +46,29 @@ class RouletteTests(unittest.TestCase):
             r.on_batch_result(20, 100)
         self.assertEqual(r.order_count(), 4)
 
+    def test_selectable_risk_reward_and_cost_defaults(self):
+        cfg = RouletteConfig()
+        self.assertEqual(cfg.risk_reward_ratio, 3.0)
+        self.assertEqual(cfg.commission_per_lot, 0.0)
+        self.assertEqual(cfg.slippage_per_lot, 0.0)
+        Roulette(RouletteConfig(risk_reward_ratio=2.0,
+                                commission_per_lot=7.0,
+                                slippage_per_lot=3.0), RouletteState("tg-rr"))
+
+    def test_invalid_risk_reward_ratio_is_rejected(self):
+        for bad in (0, -2.0, float("inf"), float("nan"), "2", True):
+            with self.assertRaises(ValueError):
+                Roulette(RouletteConfig(risk_reward_ratio=bad),
+                         RouletteState("tg-bad-rr"))
+
+    def test_negative_costs_are_rejected(self):
+        with self.assertRaises(ValueError):
+            Roulette(RouletteConfig(commission_per_lot=-1.0),
+                     RouletteState("tg-bad-commission"))
+        with self.assertRaises(ValueError):
+            Roulette(RouletteConfig(slippage_per_lot=-0.5),
+                     RouletteState("tg-bad-slippage"))
+
     def test_volume_risk_is_capped(self):
         r = Roulette(RouletteConfig(activation_trigger_pct=0, max_risk_pct=2.0),
                      RouletteState("tg-cap"))

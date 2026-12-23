@@ -18,7 +18,10 @@
         "activation_trigger_pct": 3.0,
         "max_risk_pct": 5.0,
         "max_steps": 50,
-        "volume_step_factor": 2.0
+        "volume_step_factor": 2.0,
+        "risk_reward_ratio": 2.0,
+        "commission_per_lot": 0.0,
+        "slippage_per_lot": 0.0
       }
     }
   ]

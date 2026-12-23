@@ -203,20 +203,23 @@ class DryRunExecutionPlanner:
                         raise ExecutionReview("sell_stop_must_be_below_bid")
 
             sl = _number({"SL": parsed.get("stop_loss")}, "SL", minimum=0.0000001)
-            # Exactly one engine-derived TP at a fixed 3R reward:risk ratio.
+            roulette = self._roulette(context)
+            risk_reward_ratio = float(roulette.config.risk_reward_ratio)
+            # Exactly one engine-derived TP at the user-selected reward:risk
+            # ratio for this channel (e.g. 2.0 = 1:2, 3.0 = 1:3).
             # Provider TP levels remain in parsed_json for audit, never execution.
             if side == "buy":
                 if sl >= entry:
                     raise ExecutionReview("sl_on_wrong_side")
-                raw_tp = entry + 3.0 * (entry - sl)
+                raw_tp = entry + risk_reward_ratio * (entry - sl)
             else:
                 if sl <= entry:
                     raise ExecutionReview("sl_on_wrong_side")
-                raw_tp = entry - 3.0 * (sl - entry)
+                raw_tp = entry - risk_reward_ratio * (sl - entry)
             digits = int(_number(info, "DIGITS", minimum=0))
             tp = round(raw_tp, digits)
             if not math.isfinite(tp) or tp <= 0 or (side == "buy" and tp <= entry) or (side == "sell" and tp >= entry):
-                raise ExecutionReview("invalid_derived_3r_take_profit")
+                raise ExecutionReview("invalid_derived_take_profit")
             tps = [tp]
 
             risk_reply = await self._request(login, "GET_RISK_PER_LOT", {
@@ -224,9 +227,10 @@ class DryRunExecutionPlanner:
             })
             if risk_reply.get("CMD") != "OK":
                 raise ExecutionDeferred("MT5 did not return risk-per-lot")
+            # Price risk of 1.0 lot between entry and SL only (MT5
+            # OrderCalcProfit). Commission/slippage are added below.
             risk_per_lot = _number(risk_reply, "RISK_PER_LOT", minimum=0.0000001)
 
-            roulette = self._roulette(context)
             roulette.check_activation(equity)
             self.store.save_channel_roulette_snapshot(
                 int(context["source_chat_id"]), step=roulette.state.step,
@@ -243,11 +247,23 @@ class DryRunExecutionPlanner:
             }
             if info_limits["max"] < info_limits["min"]:
                 raise ExecutionReview("invalid_broker_volume_limits")
-            raw_lots_each = risk_budget / order_count / risk_per_lot
+            commission_per_lot = float(roulette.config.commission_per_lot)
+            slippage_per_lot = float(roulette.config.slippage_per_lot)
+            # Costs are counted inside the selected risk cap: sizing uses the
+            # effective per-lot risk, so planned total stop-loss (price move
+            # + commission + slippage buffer) stays within risk_budget.
+            # Spread is not added again: market entry is ask/bid, so it is
+            # already inside the entry->SL distance behind risk_per_lot.
+            effective_risk_per_lot = risk_per_lot + commission_per_lot + slippage_per_lot
+            raw_lots_each = risk_budget / order_count / effective_risk_per_lot
             lots_each = floor_volume(raw_lots_each, info_limits["step"], info_limits["max"])
             if lots_each < info_limits["min"]:
+                # Never round up to the broker minimum: that would break the
+                # selected risk percentage. Send to manual review instead.
                 raise ExecutionReview("risk_budget_below_minimum_lot")
-            planned_risk = lots_each * order_count * risk_per_lot
+            planned_risk = lots_each * order_count * effective_risk_per_lot
+            planned_price_risk = lots_each * order_count * risk_per_lot
+            planned_costs = lots_each * order_count * (commission_per_lot + slippage_per_lot)
             if planned_risk > risk_budget + max(1e-8, risk_budget * 1e-9):
                 raise ExecutionReview("rounded_volume_exceeds_risk_budget")
 
@@ -263,6 +279,7 @@ class DryRunExecutionPlanner:
             expected_positions = 1 if margin_mode == "netting" else order_count
             plan = {
                 "dry_run": True, "execution_enabled": False,
+                "execution_intent": "dry_run_only", "live_open_allowed": False,
                 "account_id": context["account_id"], "mt5_login": login,
                 "trade_mode": trade_mode, "channel_id": int(context["source_chat_id"]),
                 "channel_label": context["channel_label"],
@@ -270,9 +287,18 @@ class DryRunExecutionPlanner:
                 "edit_version": int(context["edit_version"]),
                 "symbol": symbol, "side": side, "order_type": order_type,
                 "entry": entry, "sl": sl, "tp": tp, "tps": tps,
-                "risk_reward_ratio": 3.0, "take_profit_count_per_position": 1,
+                "risk_reward_ratio": risk_reward_ratio,
+                "take_profit_count_per_position": 1,
                 "equity": equity, "risk_pct": risk_pct,
-                "risk_budget": risk_budget, "risk_per_lot": risk_per_lot,
+                "risk_budget": risk_budget,
+                # risk_per_lot = price risk only; effective adds costs.
+                "risk_per_lot": risk_per_lot,
+                "price_risk_per_lot": risk_per_lot,
+                "commission_per_lot": commission_per_lot,
+                "slippage_per_lot": slippage_per_lot,
+                "effective_risk_per_lot": effective_risk_per_lot,
+                "planned_price_risk": planned_price_risk,
+                "planned_costs": planned_costs,
                 "planned_risk": planned_risk, "roulette_step": roulette.state.step,
                 "roulette_activated": roulette.state.activated,
                 "roulette_model": roulette.config.model,
@@ -296,6 +322,7 @@ class DryRunExecutionPlanner:
             client_id = self._client_order_id(context)
             review_plan = {
                 "dry_run": True, "execution_enabled": False,
+                "execution_intent": "dry_run_only", "live_open_allowed": False,
                 "review_required": True, "review_code": str(exc),
                 "account_id": context["account_id"],
                 "channel_id": int(context["source_chat_id"]),

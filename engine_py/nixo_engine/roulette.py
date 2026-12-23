@@ -1,6 +1,7 @@
 """Per-Telegram-channel volume/order roulette, ported from documented legacy rules."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 
@@ -15,10 +16,31 @@ class RouletteConfig:
     volume_step_factor: float = 2.0
     initial_order_count: int = 1
     max_order_count: int = 8
+    # Selectable reward:risk ratio (e.g. 2.0 means 1:2, 3.0 means 1:3).
+    # Default preserves the previous hardcoded 3R behaviour for old configs.
+    risk_reward_ratio: float = 3.0
+    # Per-lot trading costs in account currency, counted INSIDE the risk cap
+    # so the planned stop-loss total never exceeds the selected risk budget.
+    # Spread is not added here: market entry already uses ask (buy) / bid
+    # (sell), so spread is inside the entry->SL price distance.
+    commission_per_lot: float = 0.0
+    slippage_per_lot: float = 0.0
 
     def validate(self) -> None:
+        numeric = (
+            self.base_risk_pct, self.activation_trigger_pct, self.max_risk_pct,
+            self.volume_step_factor, self.risk_reward_ratio,
+            self.commission_per_lot, self.slippage_per_lot,
+        )
+        if any(isinstance(v, bool) or not isinstance(v, (int, float))
+               or not math.isfinite(v) for v in numeric):
+            raise ValueError("roulette numeric settings must be finite numbers")
         if self.model not in {"volume", "order", "combined", "off"}:
             raise ValueError("unsupported roulette model")
+        if self.risk_reward_ratio <= 0:
+            raise ValueError("risk_reward_ratio must be > 0")
+        if self.commission_per_lot < 0 or self.slippage_per_lot < 0:
+            raise ValueError("commission_per_lot and slippage_per_lot must be >= 0")
         if self.base_risk_pct <= 0 or self.max_risk_pct < self.base_risk_pct:
             raise ValueError("risk percentages are invalid")
         if self.activation_trigger_pct < 0 or self.max_steps < 1:
