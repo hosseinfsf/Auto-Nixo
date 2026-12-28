@@ -64,3 +64,6 @@ windows/flutter/ephemeral/
 reports/*_secrets*
 *.csv
 *.pdf
+
+# Local engine config (contains api_token)
+engine_config.json
