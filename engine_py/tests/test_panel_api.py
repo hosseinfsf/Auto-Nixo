@@ -67,11 +67,12 @@ class PanelApiTests(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode("utf-8")
 
-    def test_panel_page_served_rtl_with_dry_run_banner(self):
+    def test_panel_page_served_rtl_with_live_banner(self):
         status, html = self._request("GET", "/", token=None)
         self.assertEqual(status, 200)
         self.assertIn('dir="rtl"', html)
-        self.assertIn("Dry-Run", html)
+        self.assertIn("معاملات واقعی فعال است", html)
+        self.assertIn("live_trading", html)
         self.assertIn("risk_reward_ratio", html)
         self.assertNotIn("http://cdn", html)
         self.assertNotIn("https://cdn", html)
@@ -82,15 +83,15 @@ class PanelApiTests(unittest.TestCase):
         status, _ = self._request("GET", "/api/channels", token="wrong")
         self.assertEqual(status, 401)
 
-    def test_get_defaults_include_phase1_fields_and_gated_execution(self):
+    def test_get_defaults_include_phase1_fields_and_live_default_on(self):
         status, body = self._request("GET", "/api/channels/-100111/settings")
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertEqual(data["settings"]["base_risk_pct"], 0.5)
         self.assertEqual(data["settings"]["risk_reward_ratio"], 3.0)
         self.assertEqual(data["settings"]["commission_per_lot"], 0.0)
-        self.assertFalse(data["execution"]["live_trading_enabled"])
-        self.assertTrue(data["execution"]["live_gated"])
+        self.assertTrue(data["execution"]["live_trading_enabled"])
+        self.assertFalse(data["execution"]["live_gated"])
 
     def test_put_round_trip_persists_to_engine_db(self):
         payload = {"settings": {
