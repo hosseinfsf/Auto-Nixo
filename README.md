@@ -61,3 +61,12 @@ nixo_lite/
 
 See `CHECKLIST.md` for the master checklist and `DECISIONS.md` for technology
 decisions.
+
+## Support / Donate
+
+If this project helps you, you can support its development with USDT:
+
+- **USDT (TRC20):** `TUnJwizjDDfsFZcsjfHXedQDoVnhrJyHWU`
+- **USDT (BEP20):** `0xfaD4c5F7751e404B395C92221305Df1CF794D370`
+
+Please double-check the network before sending. Thank you!
